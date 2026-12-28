@@ -8,9 +8,9 @@ namespace NotesApi
         {
             var note = new Note
             {
-                Station = request.station,
+                Station = request.body,
                 Type = request.type,
-                Body = request.body,
+                Body = request.station,
                 Severity = request.severity,
                 CreatedAt = DateTime.Now
             };
