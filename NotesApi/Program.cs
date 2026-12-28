@@ -73,7 +73,7 @@ app.MapGet("/notes", async (INoteService noteService, CancellationToken cancella
     return Results.Ok(notes);
 });
 
-app.MapGet("/notes/{id:int}", async (int id, INoteService noteService, CancellationToken cancellationToken) =>
+app.MapGet("/notes/{id:int}", async (int id, string? owner, INoteService noteService, CancellationToken cancellationToken) =>
 {
     var note = noteService.GetByIdAsync(id, cancellationToken).Result;
 
