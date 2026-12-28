@@ -75,7 +75,7 @@ app.MapGet("/notes", async (INoteService noteService, CancellationToken cancella
 
 app.MapGet("/notes/{id:int}", async (int id, INoteService noteService, CancellationToken cancellationToken) =>
 {
-    var note = await noteService.GetByIdAsync(id, cancellationToken);
+    var note = noteService.GetByIdAsync(id, cancellationToken).Result;
 
     return note is null
         ? Results.NotFound()
