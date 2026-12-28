@@ -30,20 +30,34 @@ namespace NotesApi
 
         public async Task<IReadOnlyList<NoteResponse>> GetPageAsync(int skip, int take, CancellationToken cancellationToken)
         {
-            return await db.Notes
+            var ids = await db.Notes
                 .AsNoTracking()
                 .OrderBy(note => note.Id)
                 .Skip(skip)
                 .Take(take)
-                .Select(note => new NoteResponse(
-                    note.Id,
-                    note.Station,
-                    note.Type,
-                    note.Body,
-                    note.Severity,
-                    note.CreatedAt
-                ))
+                .Select(note => note.Id)
                 .ToListAsync(cancellationToken);
+
+            var notes = new List<NoteResponse>(ids.Count);
+            foreach (var id in ids)
+            {
+                var note = await db.Notes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
+
+                if (note is not null)
+                {
+                    notes.Add(new NoteResponse(
+                        note.Id,
+                        note.Station,
+                        note.Type,
+                        note.Body,
+                        note.Severity,
+                        note.CreatedAt));
+                }
+            }
+
+            return notes;
         }
 
         public async Task<NoteResponse?> GetByIdAsync(int id, CancellationToken cancellationToken)
