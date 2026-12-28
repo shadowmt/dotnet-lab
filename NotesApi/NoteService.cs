@@ -77,7 +77,7 @@ namespace NotesApi
             if (request.body is not null) note.Body = request.body;
             if (request.severity is not null) note.Severity = (int)request.severity;
 
-            await db.SaveChangesAsync(cancellationToken);
+            await db.SaveChangesAsync();
 
             return new NoteResponse(
                 note.Id,
