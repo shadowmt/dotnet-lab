@@ -1,0 +1,207 @@
+name: PR-Agent Review
+
+# dotnet-lab 実験用: 無料の AI インラインレビュー（自己ホスト runner + LAN LLM）。
+# CodeRabbit App の自動レビューと同じ PR へレビューを集める比較実験のために置く。
+#
+# ランナーはこの PC 上の自己ホスト runner（label: dotnet-ai-review）。
+# pr-agent は Windows にインストール済みの Python 3.12（pr_agent.cli）へ直接呼ばせ、
+# pr-agent 公式の Docker ベースアクションは使わない
+# （Windows ランナーでコンテナ実行が成立しないため CLI 経路に統一する）。
+#
+# step 1 の health で主 → 副の順にエンドポイントを選定し、
+# 「HTTP 200」かつ「/models 応答の data[].id に選定モデル ID が実在」の 2 条件を
+# 両方満たしたときだけ healthy=true になる。
+# 基盤が落ちている状態（モデル未ロード = data: [] は 200 でも ID 不在なので不健康）では
+# review / describe を走らせず、job は continue-on-error: true で workflow 結論を緑に保つ。
+#
+# API キーとエンドポイント URL はこのファイルへ書かない。
+# repository variables（4 個）と repository secrets（2 個）からのみ供給する。
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# レビューコメントを PR へ書き込むため pull-requests: write が必要。
+# ticket compliance は PR 番号から Issue を参照するため issues: read が必要
+# （worklog 側で 403 を実測済み）。
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+
+jobs:
+  pr_agent_review:
+    # bot 同士の発火ループを防ぐ（CodeRabbit App 等の bot が更新した PR では発火しない）。
+    if: github.event.sender.type != 'Bot'
+
+    # 自己ホスト runner（この PC）で実行する。hosted ランナーには LAN LLM へ届かない経路が無い。
+    runs-on: [self-hosted, dotnet-ai-review]
+
+    # Windows の PowerShell（pwsh）で実行する。
+    defaults:
+      run:
+        shell: pwsh
+
+    timeout-minutes: 20
+
+    # レビュー基盤の障害を CI 全体の赤にしない（基盤停止時は review / describe が走らない）。
+    continue-on-error: true
+
+    steps:
+      # ---- step 1: エンドポイント選定（health）----
+      # 4 つの repository variables と 2 つの secrets はこの step の env でのみ読み、
+      # キーの値は出力しない（outputs は selected / healthy / model の 3 個だけ）。
+      - name: Health check and endpoint selection
+        id: health
+        env:
+          PRIMARY_API_BASE: ${{ vars.PR_AGENT_API_BASE }}
+          PRIMARY_MODEL_ID: ${{ vars.PR_AGENT_MODEL_ID }}
+          PRIMARY_API_KEY: ${{ secrets.PR_AGENT_API_KEY }}
+          FALLBACK_API_BASE: ${{ vars.PR_AGENT_API_BASE_FALLBACK }}
+          FALLBACK_MODEL_ID: ${{ vars.PR_AGENT_MODEL_ID_FALLBACK }}
+          FALLBACK_API_KEY: ${{ secrets.PR_AGENT_API_KEY_FALLBACK }}
+        run: |
+          # 1 ケースのタイムアウトを短く固定し、20 分の job をハングさせない。
+          $requestTimeoutSec = 10
+
+          function Get-EndpointHealth {
+              param(
+                  [string] $Label,
+                  [string] $Base,
+                  [string] $ApiKey,
+                  [string] $ModelId
+              )
+
+              # variables / secrets のどれか 1 つでも空なら healthy=$false（選ばない）。
+              if ([string]::IsNullOrWhiteSpace($Base) -or [string]::IsNullOrWhiteSpace($ApiKey) -or [string]::IsNullOrWhiteSpace($ModelId)) {
+                  Write-Host "$Label : skipped (empty variable or secret name resolved to empty)"
+                  return $false
+              }
+
+              # 検査 URL は repository variable の base literal と固定パス /models から組み立てる。
+              $probeUri = '{0}/models' -f $Base
+              Write-Host "$Label : probing $probeUri"
+              try {
+                  # Authorization: Bearer <キー> 付きで /models を取得する（キーの値は出さない）。
+                  $response = Invoke-WebRequest -Uri $probeUri -Method Get -TimeoutSec $requestTimeoutSec -Headers @{ Authorization = "Bearer $ApiKey" } -UseBasicParsing -ErrorAction Stop
+              } catch {
+                  # HTTP 200 以外（4xx / 5xx）と接続失敗はここで不健康。
+                  Write-Host "$Label : request failed (non-200 or unreachable)"
+                  return $false
+              }
+
+              # 条件 1: HTTP 200 であること。
+              if ($response.StatusCode -ne 200) {
+                  Write-Host "$Label : not healthy (HTTP $($response.StatusCode), expected 200)"
+                  return $false
+              }
+
+              # 条件 2: /models 応答の data[].id へ選定モデル ID が実在すること。
+              # data: []（モデル未ロード）は ID 不在なのでここで不健康になる。
+              $json = $response.Content | ConvertFrom-Json
+              $modelIds = @($json.data | ForEach-Object { $_.id })
+              if ($modelIds -ccontains $ModelId) {
+                  Write-Host "$Label : healthy (HTTP 200, model id present)"
+                  return $true
+              }
+              Write-Host "$Label : not healthy (HTTP 200 but model id absent from data[].id; data count = $($modelIds.Count))"
+              return $false
+          }
+
+          # 主 → 副の順に検査する。主が通れば副は検査しない。
+          $primaryHealthy = Get-EndpointHealth -Label 'primary' -Base $Env:PRIMARY_API_BASE -ApiKey $Env:PRIMARY_API_KEY -ModelId $Env:PRIMARY_MODEL_ID
+          if ($primaryHealthy) {
+              $selected = 'primary'
+              $healthy = $true
+          } else {
+              $fallbackHealthy = Get-EndpointHealth -Label 'fallback' -Base $Env:FALLBACK_API_BASE -ApiKey $Env:FALLBACK_API_KEY -ModelId $Env:FALLBACK_MODEL_ID
+              if ($fallbackHealthy) {
+                  $selected = 'fallback'
+                  $healthy = $true
+              } else {
+                  $selected = 'unhealthy'
+                  $healthy = $false
+              }
+          }
+
+          # 選定結果のモデル ID は base URL と同じく repository variables 側の値だけを使う
+          # （キーの値は一切出力しない）。
+          if ($selected -eq 'primary') {
+              $selectedModel = $Env:PRIMARY_MODEL_ID
+          } elseif ($selected -eq 'fallback') {
+              $selectedModel = $Env:FALLBACK_MODEL_ID
+          } else {
+              $selectedModel = ''
+          }
+
+          "selected=$selected" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append -Encoding utf8
+          "healthy=$($healthy.ToString().ToLowerInvariant())" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append -Encoding utf8
+          "model=$selectedModel" | Out-File -FilePath $Env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "health result: selected=$selected healthy=$($healthy.ToString().ToLowerInvariant())"
+
+      # ---- step 2: /review（インライン指摘）----
+      # health が true のときだけ走る。env は選定結果に応じて流す
+      # （選定された base / キーに加え、CONFIG__MODEL へ health が選んだモデルを
+      #  provider 形式 openai/<モデル ID> で必ず渡す。空文字の CONFIG__MODEL は
+      #  .pr_agent.toml の model を空で上書きして exit 1 になるため使わない）。
+      # pr_agent は設定の github.user_token を読むだけで、GITHUB_TOKEN 単体は読まない
+      # （worklog 側で user_token 不在による AccessError を実測）。
+      # Dynaconf の SECTION__KEY 形で同じ github.token を明示的に受け渡す。
+      - name: Run PR-Agent review
+        if: steps.health.outputs.healthy == 'true'
+        env:
+          OPENAI__API_BASE: ${{ steps.health.outputs.selected == 'fallback' && vars.PR_AGENT_API_BASE_FALLBACK || vars.PR_AGENT_API_BASE }}
+          OPENAI__KEY: ${{ steps.health.outputs.selected == 'fallback' && secrets.PR_AGENT_API_KEY_FALLBACK || secrets.PR_AGENT_API_KEY }}
+          CONFIG__MODEL: ${{ format('openai/{0}', steps.health.outputs.model) }}
+          # PR-Agent は .pr_agent.toml を「config branch」から読む。既定はプロバイダの既定ブランチ（main）で、
+          # PR head ブランチの .pr_agent.toml（custom_model_max_tokens 等）は読まれない。
+          # CLI の run() は設定ロード直前に CONFIG.CONFIG_BRANCH へ「--config-branch」か
+          # PR_AGENT_CONFIG_BRANCH を代入し、Dynaconf の SECTION__KEY 形で渡した
+          # CONFIG__CONFIG_BRANCH を無視して上書きする（worklog 側で実測）。
+          # したがって env 名は PR_AGENT_CONFIG_BRANCH を使う（get_config_branch() も同じ env を読む）。
+          PR_AGENT_CONFIG_BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB__USER_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # pr_agent の終了コードをそのまま step の終了コードへ反映する（非 0 なら step / job 結論は failure）。
+          # workflow 全体を赤にしない役目は job の continue-on-error: true が担うので、
+          # ここで終了コードを 0 へ置き換えて実際の障害を mask しない。
+          try {
+              & 'C:\Users\Hiroaki\AppData\Local\Programs\Python\Python312\python.exe' -m pr_agent.cli --pr_url "${{ github.event.pull_request.html_url }}" review
+              $exitCode = $LASTEXITCODE
+          } catch {
+              # インタープリタ不在など起動失敗（キーの値は出力しない）は終了コード 1 として扱う。
+              $exitCode = 1
+              Write-Host "PR-Agent review: 起動に失敗しました（$($_.Exception.Message)）"
+          }
+          Write-Host "PR-Agent review の終了コード: $exitCode"
+          exit $exitCode
+
+      # ---- step 3: /describe（PR 要約）----
+      # review と同じ env 受け渡し（CONFIG__MODEL も health 選定モデルを必ず渡す）・同じ health ガード（github.user_token も同じ形で渡す）。
+      - name: Run PR-Agent describe
+        if: steps.health.outputs.healthy == 'true'
+        env:
+          OPENAI__API_BASE: ${{ steps.health.outputs.selected == 'fallback' && vars.PR_AGENT_API_BASE_FALLBACK || vars.PR_AGENT_API_BASE }}
+          OPENAI__KEY: ${{ steps.health.outputs.selected == 'fallback' && secrets.PR_AGENT_API_KEY_FALLBACK || secrets.PR_AGENT_API_KEY }}
+          CONFIG__MODEL: ${{ format('openai/{0}', steps.health.outputs.model) }}
+          # PR-Agent は .pr_agent.toml を「config branch」から読む。既定はプロバイダの既定ブランチ（main）で、
+          # PR head ブランチの .pr_agent.toml（custom_model_max_tokens 等）は読まれない。
+          # CLI の run() は設定ロード直前に CONFIG.CONFIG_BRANCH へ「--config-branch」か
+          # PR_AGENT_CONFIG_BRANCH を代入し、Dynaconf の SECTION__KEY 形で渡した
+          # CONFIG__CONFIG_BRANCH を無視して上書きする（worklog 側で実測）。
+          # したがって env 名は PR_AGENT_CONFIG_BRANCH を使う（get_config_branch() も同じ env を読む）。
+          PR_AGENT_CONFIG_BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB__USER_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          # review と同じ終了処理（終了コードをそのまま step / job 結果へ反映する。0 へ置き換えて mask しない）。
+          try {
+              & 'C:\Users\Hiroaki\AppData\Local\Programs\Python\Python312\python.exe' -m pr_agent.cli --pr_url "${{ github.event.pull_request.html_url }}" describe
+              $exitCode = $LASTEXITCODE
+          } catch {
+              # インタープリタ不在など起動失敗（キーの値は出力しない）は終了コード 1 として扱う。
+              $exitCode = 1
+              Write-Host "PR-Agent describe: 起動に失敗しました（$($_.Exception.Message)）"
+          }
+          Write-Host "PR-Agent describe の終了コード: $exitCode"
+          exit $exitCode

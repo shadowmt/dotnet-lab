@@ -1,0 +1,46 @@
+# dotnet-lab 実験用: 無料インラインレビュー（PR-Agent）共有設定（自己ホスト runner + LAN LLM）。
+# CodeRabbit App の自動レビューと同じ PR へレビューを集める比較実験のために置く。
+# セクション名・キー名はインストール済み pr-agent 0.51.0 の settings / code 実測で確認したものだけを使用している。
+# 主モデルのモデル ID だけをここに固定する。
+# エンドポイント URL と認証キーはこのファイルには書かず、ワークフローの環境変数でのみ供給する（意図的）。
+# ASP.NET Core API（Minimal APIs + EF Core）向けに、レビューの注目点をセキュリティとデータアクセスへ寄せた共有設定。
+
+[config]
+model = "openai/glimmer-gsq-rco-iq3_xxs"
+ai_provider = "openai"
+custom_model_max_tokens = 131072
+response_language = "ja-JP"
+
+[pr_reviewer]
+require_security_review = true
+require_tests_review = true
+num_max_findings = 5
+inline_code_comments = true
+extra_instructions = """
+スタイル・命名規則（PascalCase 等）の指摘は Analyzer に委ねて省略し、以下を最優先で厳格に、行単位で指摘してください。
+1. 非同期処理とリソース管理: .Result / .Wait() による同期ブロック、CancellationToken の伝播漏れ、IDisposable / IAsyncDisposable の解放漏れ、外部 HTTP クライアントの都度生成。
+2. Null 安全性と境界値: Null 免除演算子（!）の安易な使用、空コレクション・0・負数・境界値の扱い、空 catch による例外の握りつぶし。
+3. ASP.NET Core / EF Core / データアクセス: ループ内の DB クエリ（N+1）、Include の過剰使用、読み取り専用クエリの AsNoTracking、SaveChangesAsync のトランザクション境界と呼び出しタイミング、エンドポイントへの CancellationToken 受け渡し漏れ。
+4. セキュリティ: 認証・認可の指定欠落（[Authorize] 等が無い保護対象エンドポイント）、URL の id だけで他人の資源へ到達し得る IDOR、生 SQL の文字列連結とパラメータ化漏れ、入力検証の欠落、認可判定の省略、認証情報・接続文字列のハードコードとログ露出。
+5. リグレッション: 既存の公開 API・例外型・メソッドシグネチャ・既存テストがカバーする挙動を削除または変更した場合は、その影響を行単位で指摘する。
+6. 変更したロジックと境界値に対する単体テスト・統合テストの追加/更新の有無。
+"""
+
+[pr_description]
+extra_instructions = """
+変更の目的、主な変更点（エンドポイント・サービス実装・EF Core のデータアクセス・マイグレーション等の影響箇所）、破壊的変更の有無がひと目で分かる日本語の要約にしてください。
+"""
+
+[pr_code_suggestions]
+extra_instructions = """
+書き方の好みやリファクタリングの提案は避け、デッドロック防止、Null 安全性、EF Core のクエリ最適化（N+1 解消・AsNoTracking）、リソース解放、認可・入力検証の是正に直結する C# の修正コードだけを提案してください。
+"""
+
+[github]
+# bot が立てた PR にはレビューを発火させない（CodeRabbit 等の bot との発火ループ防止）。
+ignore_bot_pr = true
+
+[github_app]
+pr_commands = ["/review", "/describe"]
+# レビュー対象の PR を人間が立てたものへ絞る（bot 同士の発火ループ防止）。
+review_author_types = ["User"]
