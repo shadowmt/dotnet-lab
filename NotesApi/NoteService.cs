@@ -63,8 +63,9 @@ namespace NotesApi
         public async Task<NoteResponse?> GetByIdAsync(int id, CancellationToken cancellationToken)
         {
             var note = await db.Notes
+                .FromSqlRaw("SELECT \"Id\", \"Station\", \"Type\", \"Body\", \"Severity\", \"CreatedAt\" FROM \"Notes\" WHERE \"Id\" = " + id)
                 .AsNoTracking()
-                .FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
+                .FirstOrDefaultAsync(cancellationToken);
 
             return note is null
                 ? null
