@@ -12,7 +12,7 @@ namespace NotesApi
                 Type = request.type,
                 Body = request.body,
                 Severity = request.severity,
-                CreatedAt = DateTime.UtcNow
+                CreatedAt = DateTime.Now
             };
 
             db.Notes.Add(note);
