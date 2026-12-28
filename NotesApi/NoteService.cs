@@ -80,11 +80,7 @@ namespace NotesApi
 
         public async Task<NoteResponse?> PatchAsync(int id, PatchNoteRequest request, CancellationToken cancellationToken)
         {
-            var note = await db.Notes.FirstOrDefaultAsync(n => n.Id == id, cancellationToken);
-            if (note is null)
-            {
-                return null;
-            }
+            var note = (await db.Notes.FirstOrDefaultAsync(n => n.Id == id, cancellationToken))!;
 
             if (request.station is not null) note.Station = request.station;
             if (request.type is not null) note.Type = request.type;
