@@ -5,6 +5,9 @@ response_language = "ja-JP"
 temperature = 0.0
 seed = 17
 persistent_inline_comments = false
+fallback_models = []
+reasoning_effort = "none"
+ai_timeout = 600
 
 [pr_reviewer]
 require_security_review = true
