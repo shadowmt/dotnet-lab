@@ -1,46 +1,39 @@
-# dotnet-lab 実験用: 無料インラインレビュー（PR-Agent）共有設定（自己ホスト runner + LAN LLM）。
-# CodeRabbit App の自動レビューと同じ PR へレビューを集める比較実験のために置く。
-# セクション名・キー名はインストール済み pr-agent 0.51.0 の settings / code 実測で確認したものだけを使用している。
-# 主モデルのモデル ID だけをここに固定する。
-# エンドポイント URL と認証キーはこのファイルには書かず、ワークフローの環境変数でのみ供給する（意図的）。
-# ASP.NET Core API（Minimal APIs + EF Core）向けに、レビューの注目点をセキュリティとデータアクセスへ寄せた共有設定。
-
 [config]
 model = "openai/glimmer-gsq-rco-iq3_xxs"
-ai_provider = "openai"
 custom_model_max_tokens = 131072
 response_language = "ja-JP"
+temperature = 0.0
+seed = 17
+persistent_inline_comments = false
 
 [pr_reviewer]
 require_security_review = true
 require_tests_review = true
-num_max_findings = 5
-inline_code_comments = true
+require_risk_assessment = true
+require_merge_recommendation = true
+require_failure_modes = true
+require_priority_files = true
+num_max_findings = 8
+inline_key_issues = true
+min_finding_confidence = 0
 extra_instructions = """
-スタイル・命名規則（PascalCase 等）の指摘は Analyzer に委ねて省略し、以下を最優先で厳格に、行単位で指摘してください。
-1. 非同期処理とリソース管理: .Result / .Wait() による同期ブロック、CancellationToken の伝播漏れ、IDisposable / IAsyncDisposable の解放漏れ、外部 HTTP クライアントの都度生成。
-2. Null 安全性と境界値: Null 免除演算子（!）の安易な使用、空コレクション・0・負数・境界値の扱い、空 catch による例外の握りつぶし。
-3. ASP.NET Core / EF Core / データアクセス: ループ内の DB クエリ（N+1）、Include の過剰使用、読み取り専用クエリの AsNoTracking、SaveChangesAsync のトランザクション境界と呼び出しタイミング、エンドポイントへの CancellationToken 受け渡し漏れ。
-4. セキュリティ: 認証・認可の指定欠落（[Authorize] 等が無い保護対象エンドポイント）、URL の id だけで他人の資源へ到達し得る IDOR、生 SQL の文字列連結とパラメータ化漏れ、入力検証の欠落、認可判定の省略、認証情報・接続文字列のハードコードとログ露出。
-5. リグレッション: 既存の公開 API・例外型・メソッドシグネチャ・既存テストがカバーする挙動を削除または変更した場合は、その影響を行単位で指摘する。
-6. 変更したロジックと境界値に対する単体テスト・統合テストの追加/更新の有無。
+1 finding に含める root cause は 1 個だけにする。同一箇所の複数原因は findings を分け、各 finding はその root cause に固有の修正だけを書く。
+指摘には existing_code と improved_code を 10 行程度添え、修正で消える症状と修正後に残すテスト/確認を 1 行書く。
+S1〜S8 の業務コードでは、非同期ブロッキング、キャンセル伝播、N+1、時刻正規化、null guard、未使用認可引数、SQL パラメータ化、フィールド割当の正確性を優先する。
 """
 
 [pr_description]
 extra_instructions = """
-変更の目的、主な変更点（エンドポイント・サービス実装・EF Core のデータアクセス・マイグレーション等の影響箇所）、破壊的変更の有無がひと目で分かる日本語の要約にしてください。
+変更の目的、主な変更点、破壊的変更の有無、レビュー基盤へ影響する設定変更がひと目で分かる日本語の要約にする。
 """
 
 [pr_code_suggestions]
 extra_instructions = """
-書き方の好みやリファクタリングの提案は避け、デッドロック防止、Null 安全性、EF Core のクエリ最適化（N+1 解消・AsNoTracking）、リソース解放、認可・入力検証の是正に直結する C# の修正コードだけを提案してください。
+スタイル偏好や任意のリファクタではなく、業務不具合・認可・データ正確性・リソース安全性を修正する C# コードだけを提案する。提案コードは既存テストが期待する挙動を壊さない。
 """
 
 [github]
-# bot が立てた PR にはレビューを発火させない（CodeRabbit 等の bot との発火ループ防止）。
 ignore_bot_pr = true
 
 [github_app]
-pr_commands = ["/review", "/describe"]
-# レビュー対象の PR を人間が立てたものへ絞る（bot 同士の発火ループ防止）。
 review_author_types = ["User"]

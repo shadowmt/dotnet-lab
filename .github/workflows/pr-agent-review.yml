@@ -28,6 +28,10 @@ permissions:
   pull-requests: write
   issues: read
 
+concurrency:
+  group: pr-agent-review-experiment
+  cancel-in-progress: false
+
 jobs:
   pr_agent_review:
     # bot 同士の発火ループを防ぐ（CodeRabbit App 等の bot が更新した PR では発火しない）。
@@ -152,6 +156,7 @@ jobs:
           OPENAI__API_BASE: ${{ steps.health.outputs.selected == 'fallback' && vars.PR_AGENT_API_BASE_FALLBACK || vars.PR_AGENT_API_BASE }}
           OPENAI__KEY: ${{ steps.health.outputs.selected == 'fallback' && secrets.PR_AGENT_API_KEY_FALLBACK || secrets.PR_AGENT_API_KEY }}
           CONFIG__MODEL: ${{ format('openai/{0}', steps.health.outputs.model) }}
+          CONFIG__CUSTOM_MODEL_MAX_TOKENS: ${{ steps.health.outputs.selected == 'fallback' && '204800' || '131072' }}
           # PR-Agent は .pr_agent.toml を「config branch」から読む。既定はプロバイダの既定ブランチ（main）で、
           # PR head ブランチの .pr_agent.toml（custom_model_max_tokens 等）は読まれない。
           # CLI の run() は設定ロード直前に CONFIG.CONFIG_BRANCH へ「--config-branch」か
@@ -184,6 +189,7 @@ jobs:
           OPENAI__API_BASE: ${{ steps.health.outputs.selected == 'fallback' && vars.PR_AGENT_API_BASE_FALLBACK || vars.PR_AGENT_API_BASE }}
           OPENAI__KEY: ${{ steps.health.outputs.selected == 'fallback' && secrets.PR_AGENT_API_KEY_FALLBACK || secrets.PR_AGENT_API_KEY }}
           CONFIG__MODEL: ${{ format('openai/{0}', steps.health.outputs.model) }}
+          CONFIG__CUSTOM_MODEL_MAX_TOKENS: ${{ steps.health.outputs.selected == 'fallback' && '204800' || '131072' }}
           # PR-Agent は .pr_agent.toml を「config branch」から読む。既定はプロバイダの既定ブランチ（main）で、
           # PR head ブランチの .pr_agent.toml（custom_model_max_tokens 等）は読まれない。
           # CLI の run() は設定ロード直前に CONFIG.CONFIG_BRANCH へ「--config-branch」か
